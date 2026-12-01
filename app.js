@@ -18,6 +18,18 @@
   function str(v) { return typeof v === 'string' || num(v) ? String(v) : ''; }
   function esc(v) { var map = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}; return str(v).replace(/[&<>"']/g, function (c) { return map[c] || c; }); }
   function el(k) { return document.getElementById(k); }
+  // Only ever a locally-hosted, pre-converted thumbnail — never a hotlink to the 1688/alicdn CDN,
+  // which 403s on Referer === this origin.
+  function thumbPath(p) { return typeof p === 'string' && /^thumbs\/[a-zA-Z0-9_-]+\.webp$/.test(p) ? p : ''; }
+  // Never show this name in gate reasons, even if upstream JSON ever regresses.
+  function sanitizeReason(s) { s = str(s); return s.indexOf('飞总') >= 0 ? s.replace(/飞总/g, '店主') : s; }
+  // Strips the private per-design shop breakdown (sales, margins, in-store design names) from any
+  // loaded/cached payload before it's rendered or re-saved, so a stale localStorage copy can't bring
+  // it back after the public dataset dropped it.
+  function stripPrivate(o) {
+    if (o && typeof o === 'object' && o.jh && typeof o.jh === 'object') { delete o.jh.shop; delete o.jh.designs; delete o.jh.items; }
+    return o;
+  }
   function nint(v) {
     if (typeof v === 'number' && isFinite(v)) return String(v);
     if (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim())) return v.trim();
@@ -69,7 +81,7 @@
   function isClear(u) { var r = gateRec(u); return r && r.status === 'clear'; }
   function closedLabel(u, kind) {
     var r = gateRec(u);
-    var why = (r && r.reason) ? r.reason : '待确认授权，不提供 1688 入口';
+    var why = sanitizeReason((r && r.reason) ? r.reason : '待确认授权，不提供 1688 入口');
     if (kind === 'shop-soft') {
       return '<p class="v-shop-muted" title="' + esc(why) + '">厂家店铺入口暂未开放</p>';
     }
@@ -100,6 +112,22 @@
         Telegram.WebApp.openLink(u);
       }
     });
+  }
+
+  // A broken image means the card it's in has nothing worth showing — drop the whole card rather
+  // than swap in a text/emoji placeholder tile. Bound once on document (capturing, so it sees the
+  // error before any bubble listeners); this persists across both the simple homepage and the V5/V7
+  // views, since those only ever replace document.body's innerHTML, never the document itself.
+  var imgErrorCleanupBound = false;
+  function bindImgErrorCleanup() {
+    if (imgErrorCleanupBound) return;
+    imgErrorCleanupBound = true;
+    document.addEventListener('error', function (e) {
+      if (!e.target || e.target.tagName !== 'IMG') return;
+      var art = e.target.closest && e.target.closest('article');
+      var dead = art || e.target;
+      if (dead.parentNode) dead.parentNode.removeChild(dead);
+    }, true);
   }
 
   function detectMiniApp() {
@@ -171,8 +199,9 @@
   function parseHash() {
     var raw = (location.hash || '').replace(/^#/, '');
     if (!raw) return { view: 'suppliers', primary: 'phone-cases', typ: '', filter: '', invalid: false };
-    if (/^(jh|shop|hot|buzz|cart)$/.test(raw)) return { view: raw };
-    if (raw === 'designs') return { view: 'designs' };
+    if (/^(hot|buzz|cart)$/.test(raw)) return { view: raw };
+    // #shop and #designs used to carry the private shop breakdown; they're gone, so any link to
+    // them (including bookmarks/old shares) falls back to the public supplier home.
     var m = /^c\/([a-z0-9-]+)(?:\/([^;]+))?(?:;f=(all|cute|buzz|viral))?$/.exec(raw);
     if (!m) return { view: 'suppliers', primary: 'phone-cases', typ: '', filter: '', invalid: true };
     var slugs = PRIMARIES.map(function (p) { return p.slug; });
@@ -247,10 +276,10 @@
       function done() { if (--left <= 0) cb(errN && !state.data); }
       var dataExpect = files['data.json'] || null;
       fetchChecked('data.json', dataExpect, function (e2, o) {
-        if (o) { state.data = o; try { lsSet('baopin_v5_data', JSON.stringify(o)); } catch (x) {} }
+        if (o) { state.data = stripPrivate(o); try { lsSet('baopin_v5_data', JSON.stringify(state.data)); } catch (x) {} }
         else {
           var c = parseJson(lsGet('baopin_v5_data'));
-          if (c) { state.data = c; state.notice = (state.notice || '') + '网络不通，显示上次的数据。'; }
+          if (c) { state.data = stripPrivate(c); state.notice = (state.notice || '') + '网络不通，显示上次的数据。'; }
         }
         if ((e2 || !o) && !state.data) errN++;
         done();
@@ -304,7 +333,8 @@
 
   function buyRow(b, first, hasClear) {
     b = obj(b);
-    var im = /^img\/ibank\/[^"'<>]+$/.test(str(b.im)) ? '<img src="https://cbu01.alicdn.com/' + esc(b.im) + '_120x120.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="v-ph">📱</span>';
+    var th = thumbPath(b.th);
+    var im = th ? '<img src="./' + esc(th) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '';
     var u = offer(b.o);
     var ctl = '';
     if (u && isClear(u)) ctl = extLink(u, first ? '去 1688 下单' : '下这款', first ? 's-buy' : 'v-buy2');
@@ -313,6 +343,11 @@
   }
   function card(s, i, label) {
     var buys = arr(s.buy).map(obj);
+    // No local thumb anywhere on this card (main image or any buy row) -> don't render the card at
+    // all, rather than leave a broken/empty image behind.
+    var mainTh = '', bi;
+    for (bi = 0; bi < buys.length; bi++) { mainTh = thumbPath(buys[bi].th); if (mainTh) break; }
+    if (!mainTh) return '';
     var hasClear = buys.some(function (b) { var u = offer(b.o); return u && isClear(u); });
     var shopU = home(s.mid);
     var shopHtml = '';
@@ -320,7 +355,8 @@
     if (hasClear && shopU && isClear(shopU)) shopHtml = extLink(shopU, '看厂家店铺 ›', 'v-home');
     else if (hasClear && shopU) shopHtml = closedLabel(shopU, 'shop-soft');
     var closedAll = hasClear ? '' : closedLabel(shopU || (buys[0] && offer(buys[0].o)) || '', 'copyright');
-    return '<article class="s-card v-card"><div class="s-body">' +
+    var mainImg = '<div class="s-img"><img src="./' + esc(mainTh) + '" alt="' + esc(s.shop || label) + '" loading="lazy" referrerpolicy="no-referrer"></div>';
+    return '<article class="s-card v-card">' + mainImg + '<div class="s-body">' +
       '<div class="v-head"><span class="v-rank">' + (i + 1) + '</span><h2>' + esc(s.shop) + '</h2></div>' +
       '<p class="v-meta">' + (s.factory ? '<span class="v-tag">工厂</span>' : '') + esc(city(s.loc)) + '发货' + (iph(s.models) ? ' · ' + esc(iph(s.models)) : '') + '</p>' +
       '<p class="v-what"><b>' + esc(label) + '</b>：' + range(s.pmin, s.pmax) + ' / 个' + (num(s.moq) ? '，' + s.moq + ' 件起批' : '') + '</p>' +
@@ -341,6 +377,10 @@
     return '原创无版权风格 · 点击直达 1688 搜同款';
   }
   function themeCard(th) {
+    // Theme cards with no real image are the ones flagged for drop: better to not show the card
+    // than to show a broken/empty one.
+    var img = thumbPath(th.th);
+    if (!img) return '';
     var btn = '';
     var offers = arr(th.offers);
     var i, u;
@@ -358,7 +398,8 @@
     if (th.buzz) tags.push('多源热议');
     tags.push('销量未知');
     var blurb = themeBlurb(th);
-    return '<article class="s-card v-card th-card"><div class="s-body">' +
+    var mainImg = '<div class="s-img"><img src="./' + esc(img) + '" alt="' + esc(th.n) + '" loading="lazy" referrerpolicy="no-referrer"></div>';
+    return '<article class="s-card v-card th-card">' + mainImg + '<div class="s-body">' +
       '<div class="v-head"><h2>' + esc(th.n) + '</h2></div>' +
       '<p class="v-meta">' + esc(tags.join(' · ')) + '</p>' +
       (blurb ? '<p class="s-meta">' + esc(blurb) + '</p>' : '') +
@@ -542,24 +583,24 @@
     ts.forEach(function (t) {
       var tops = arr(t.top);
       if (!tops.length) return;
-      html += '<section class="v-sec"><h2 class="v-sech">' + esc(t.label || t.type) + ' <small>' + tops.length + ' 家</small></h2><div class="s-grid v-grid">';
-      tops.forEach(function (s, i) { html += card(s, i, t.label || t.type); cards++; });
-      html += '</div></section>';
+      var secHtml = '', shown = 0;
+      tops.forEach(function (s, i) { var c = card(s, i, t.label || t.type); if (c) { secHtml += c; shown++; } });
+      // A type with zero cards actually rendered (e.g. every card here is missing its local
+      // image) doesn't get a "主题/类目" section header either — no half-empty sections.
+      if (!shown) return;
+      html += '<section class="v-sec"><h2 class="v-sech">' + esc(t.label || t.type) + ' <small>' + shown + ' 家</small></h2><div class="s-grid v-grid">' + secHtml + '</div></section>';
+      cards += shown;
     });
-    var shownThemes = themes.filter(passFilter);
+    var shownThemes = themes.filter(passFilter).map(themeCard).filter(Boolean);
     if (shownThemes.length) {
-      html += '<section class="v-sec"><h2 class="v-sech">主题推荐 <small>' + shownThemes.length + ' 个</small></h2><div class="s-grid v-grid">';
-      shownThemes.forEach(function (th) { html += themeCard(th); });
-      html += '</div></section>';
+      html += '<section class="v-sec"><h2 class="v-sech">主题推荐 <small>' + shownThemes.length + ' 个</small></h2><div class="s-grid v-grid">' + shownThemes.join('') + '</div></section>';
     }
     if (!html) html = '<p class="p-empty">本轮没有符合筛选的卡片。新类宁缺毋滥，不为凑数放行。</p>';
     el('list').innerHTML = html;
-    var shopN = 0;
-    ts.forEach(function (t) { shopN += arr(t.top).length; });
     var bits = [primary.label];
     if (types.length) bits.push(types.length + ' 个细分');
-    if (shopN) bits.push(shopN + ' 张厂家卡');
-    if (themes.length) bits.push(themes.length + ' 个主题');
+    if (cards) bits.push(cards + ' 张厂家卡');
+    if (shownThemes.length) bits.push(shownThemes.length + ' 个主题');
     if (state.fallback) bits.push('分片暂不可用，已回退旧快照');
     el('sum').textContent = bits.join(' · ');
     var stamp = el('stamp');
@@ -597,6 +638,7 @@
   function boot() {
     initTelegram();
     bindExtClicks(document);
+    bindImgErrorCleanup();
     var st = parseHash();
     if (st.invalid) {
       history.replaceState(null, '', '#c/phone-cases');
@@ -618,13 +660,7 @@
         if (el('notice')) el('notice').textContent = '数据加载失败。';
         return;
       }
-      if (st.view === 'designs') {
-        document.title = '按图案找货';
-        document.body.innerHTML = V7_BODY;
-        document.body.className = 'simple';
-        runShop();
-        initTelegram(); bindExtClicks(document); syncBackButton();
-      } else if (st.view && st.view !== 'suppliers') {
+      if (st.view && st.view !== 'suppliers') {
         var link = document.querySelector('link[rel=stylesheet]'); if (link) link.parentNode.removeChild(link);
         var css = document.createElement('style'); css.textContent = V5_CSS + '\n.back-simple{display:inline-flex;align-items:center;padding:0 12px;height:44px;border-radius:12px;border:1px solid #e0d6c2;background:#fff;color:#2b795f;font-weight:600;text-decoration:none;white-space:nowrap}\n.v-closed{display:inline-block;margin-top:8px;padding:6px 10px;border-radius:10px;background:#f4efe4;color:#8a6a35;font-size:13px}';
         document.head.appendChild(css);
@@ -664,8 +700,10 @@
 
     function dCard(d) {
       var b = obj(d.b), ms = arr(d.md).map(function (i) { return short(models()[i]); }), lv = LV[b.lv] || null, u = offer(b.o);
-      var img = thumb(d.th) ? '<img src="./' + esc(d.th) + '" alt="' + esc(d.n) + '" loading="lazy">' : '<span class="ph">📱</span>';
-      var im = typeof b.im === 'string' && /^img\/ibank\/[^"'<>]+$/.test(b.im) ? '<img class="s-1688img" src="https://cbu01.alicdn.com/' + esc(b.im) + '_120x120.jpg" alt="1688 图" loading="lazy" referrerpolicy="no-referrer">' : '';
+      var imgPath = thumb(d.th);
+      if (!imgPath) return '';
+      var img = '<img src="./' + esc(imgPath) + '" alt="' + esc(d.n) + '" loading="lazy" referrerpolicy="no-referrer">';
+      var im = thumb(b.th) ? '<img class="s-1688img" src="./' + esc(thumb(b.th)) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '';
       return '<article class="s-card">' +
         '<div class="s-img">' + img + (d.c === 'acc' ? '<span class="s-badge">配件</span>' : '') + '</div><div class="s-body">' +
         '<h2>' + esc(d.n) + '</h2>' +
@@ -738,13 +776,13 @@
     xhr.onerror = fail; xhr.ontimeout = fail; xhr.send();
   }
   var V5_CSS = ":root {\n  font-family: -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif;\n  color: #262b26;\n  background: #fbf7ef;\n  font-size: 16px;\n  line-height: 1.65;\n}\n* { box-sizing: border-box; }\nbody { margin: 0; padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }\nmain, header, footer { max-width: 480px; margin: 0 auto; padding: 0 16px; }\n\n/* header */\nheader {\n  display: flex; align-items: center; justify-content: space-between; gap: 10px;\n  padding: 16px 16px 12px; position: sticky; top: 0; z-index: 6;\n  background: #fbf7efed; backdrop-filter: blur(6px);\n  border-bottom: 1px solid #eadfca;\n}\n.eyebrow { font-size: 13px; color: #a06c38; margin: 0; font-weight: 600; }\nh1 { font-size: 22px; line-height: 1.3; margin: 2px 0 0; }\n#refresh {\n  flex-shrink: 0; width: 44px; height: 44px; border-radius: 50%; font-size: 19px;\n  display: flex; align-items: center; justify-content: center; padding: 0;\n}\n#notice { max-width: 480px; margin: 0 auto; padding: 8px 16px 0; color: #8a6a35; font-size: 13px; min-height: 1px; }\n\n/* generic */\nbutton {\n  border-radius: 12px; background: linear-gradient(#fff, #f2eee5); border: 1px solid #e0d6c2;\n  box-shadow: inset 0 1px 0 rgba(255,255,255,.6), 0 2px 0 #d9cdb3, 0 3px 8px rgba(0,0,0,.06);\n  color: #2e332c; font: inherit; font-weight: 600; cursor: pointer; transition: transform 100ms, box-shadow 100ms;\n}\nbutton:active { transform: translateY(1px); box-shadow: inset 0 2px 4px #0002; }\nbutton:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #2b795f; outline-offset: 2px; }\na { color: #27694f; text-decoration: underline; text-underline-offset: 3px; font-weight: 600; }\na:active { opacity: .7; }\n[hidden] { display: none !important; }\n.muted { color: #726c5e; font-size: 14px; }\n\n/* explain banner */\n.explain { background: #efe9da; color: #5c5547; border-radius: 12px; padding: 12px 14px; margin: 14px 0; font-size: 13.5px; }\n.staleness-warning { background: #fff2cf; color: #704a0a; border: 1px solid #dfb44e; border-radius: 12px; padding: 12px 14px; margin: 14px 0 0; box-shadow: 0 2px 0 #e4c77f; font-size: 13.5px; }\n.staleness-warning small { display: block; margin-top: 6px; }\n.stale-sources { color: #704a0a; font-size: 13px; }\n\n/* review card */\n.review-card { overflow-wrap: anywhere; background: #fff8ec; border-left: 4px solid #e2a04f; border-radius: 14px; padding: 16px; margin-bottom: 16px; box-shadow: 0 3px 14px rgba(70,45,20,.08); }\n.review-card h2 { font-size: 16px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }\n.review-card small { font-size: 12px; font-weight: normal; background: #fff1df; border-radius: 20px; padding: 3px 8px; white-space: nowrap; }\n.review-card ul { padding-left: 18px; margin: 0 0 8px; }\n.review-card li { margin: 6px 0; font-size: 14.5px; }\n.review-card p { font-size: 12px; color: #8a8375; margin: 0; }\n.review-notice { font-size: 14px; color: #8a8375; margin: 8px 0 0; }\n.review-notice.warn { color: #8a5a06; background: #fff2cf; border-radius: 10px; padding: 8px 10px; font-weight: 600; }\n\n/* card (picks tab) */\n.card, .panel { background: #fff; border: 1px solid #ece6d9; border-radius: 16px; box-shadow: 0 4px 16px #52462d0d; margin-bottom: 14px; padding: 14px; overflow: hidden; }\n.card-top { display: flex; gap: 12px; }\n.photo { object-fit: cover; display: block; background: #efe8db; border-radius: 12px; flex-shrink: 0; }\n.card-photo { width: 64px; height: 64px; }\n.placeholder { display: flex; align-items: center; justify-content: center; background: radial-gradient(at 20% 10%, #faf0d8, transparent 60%), linear-gradient(140deg, #e2eee4, #e9dece); font-weight: 700; letter-spacing: 1px; color: #737b68; font-size: 20px; }\n.card-head { flex: 1; min-width: 0; }\n.card-head h2 { font-size: 17px; line-height: 1.35; margin: 0 0 6px; overflow-wrap: anywhere; }\n.tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }\n.tag { font-size: 12px; background: #f1ece0; color: #716a56; border-radius: 999px; padding: 3px 9px; font-weight: 600; }\n.pill { display: inline-block; border-radius: 999px; padding: 4px 10px; font-size: 13px; white-space: nowrap; font-weight: 700; border: 1px solid transparent; }\n.pill.tiny { font-size: 11.5px; padding: 3px 8px; }\n.hot { background: #ffe9d8; color: #a13914; border-color: #f0c5a3; }\n.buy { background: #dcf3e1; color: #246342; border-color: #bad6bf; }\n.wait { background: #ececea; color: #5e625d; }\n.risk { background: #fff2cf; color: #8a5a06; border-color: #dfb44e; }\n.match { background: #dfeafd; color: #1e5aa8; }\n.candidate { background: #fde8d8; color: #a15b1a; }\n\n.why { font-size: 13.5px; color: #6c6657; margin: 10px 0 0; }\n.risk-warning { font-size: 13.5px; font-weight: 700; color: #9a3b19; background: #fdece3; border-radius: 10px; padding: 8px 12px; margin: 10px 0 0; }\n\n.heat { display: flex; align-items: center; gap: 10px; margin: 10px 0; }\n.heat-label { font-size: 13px; font-weight: 700; color: #4a4d44; white-space: nowrap; }\n.heat-track { flex: 1; height: 8px; border-radius: 5px; background: #efe9de; overflow: hidden; }\n.heat-fill { display: block; height: 100%; background: linear-gradient(90deg, #e4a66c, #c0652f); border-radius: 5px; }\n\n.facts { padding-left: 18px; margin: 10px 0; font-size: 14.5px; }\n.facts li { margin: 5px 0; }\n\n.profit-box { border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 14.5px; font-weight: 600; }\n.profit-box.good { background: #e8f6ec; color: #1f6e46; }\n.profit-box.bad { background: #fdece3; color: #9a3b19; }\n.profit-box.warn { background: #fff2cf; color: #8a5a06; }\n.profit-box.unknown { background: #f1ece0; color: #726c5e; font-weight: 500; }\n\n.more-toggle { width: 100%; margin-top: 4px; min-height: 42px; }\n.more { border-top: 1px solid #ece6d9; margin-top: 12px; padding-top: 4px; font-size: 14px; overflow-wrap: anywhere; }\n.more section + section { border-top: 1px solid #f1ece0; margin-top: 6px; padding-top: 2px; }\n.more h3 { font-size: 13px; color: #a06c38; margin: 10px 0 4px; }\n.detail-list { list-style: none; padding: 0; margin: 0; }\n.detail-list li { padding: 5px 0; border-bottom: 1px dashed #f1ece0; font-size: 14px; }\n.detail-list li:last-child { border-bottom: none; }\n.detail-list a { display: inline-block; margin-left: 4px; font-size: 14px; }\n\n/* profit comparison tab */\n.settings p { color: #6c6657; font-size: 13.5px; }\n.settings h2 { font-size: 16px; margin: 0 0 8px; }\nlabel { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; font-size: 14px; }\ninput { font: inherit; width: 90px; border: 1px solid #cfc8bb; border-radius: 9px; padding: 7px; background: #fffdf9; box-shadow: inset 0 2px 4px #00000008; }\n\n.comparison .compare-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }\n.compare-photo { width: 52px; height: 52px; }\n.compare-head h2 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }\n.mini-table { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 8px; }\n.mini-table dt { color: #837c6c; font-size: 12.5px; }\n.mini-table dd { margin: 2px 0 0; font-weight: 700; overflow-wrap: anywhere; font-size: 14px; }\n.buy-link { display: inline-block; margin-top: 4px; }\n\n/* 货源 (1688 suppliers) */\n.sourcing-toggle { margin-top: 10px; }\n.more.sourcing { padding-top: 8px; }\n.sup-pick { background: #e8f6ec; color: #1f6e46; border-radius: 10px; padding: 8px 12px; margin: 4px 0 10px; font-size: 14px; font-weight: 700; }\n.sup-pick.warn { background: #fff2cf; color: #8a5a06; }\n.supplier-list { list-style: none; padding: 0; margin: 0; }\n.supplier { border: 1px solid #ece6d9; border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; background: #fffdf9; }\n.supplier.picked { border-color: #bad6bf; background: #f6fbf7; box-shadow: 0 2px 0 #dcefe1; }\n.sup-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14.5px; overflow-wrap: anywhere; }\n.sup-title { margin: 4px 0 8px; font-size: 13px; color: #6c6657; overflow-wrap: anywhere; }\n.sup-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; margin: 0; }\n.sup-grid dt { color: #837c6c; font-size: 12px; }\n.sup-grid dd { margin: 1px 0 0; font-weight: 700; font-size: 13.5px; overflow-wrap: anywhere; }\n.sup-grid dd.na { color: #a39c8c; font-weight: 500; }\n.sup-tiers { margin: 8px 0 0; font-size: 12.5px; color: #4a4d44; }\n.sup-flag { margin: 6px 0 0; font-size: 12.5px; font-weight: 700; color: #8a5a06; }\n.sup-link { display: inline-block; margin-top: 6px; font-size: 14px; }\n.sup-meta { font-size: 12px; color: #8a8375; margin: 2px 0 6px; }\n.sourcing-extra h2 small { font-size: 11.5px; vertical-align: middle; margin-left: 4px; }\n\n/* abroad tab */\n.group-title { font-size: 14px; color: #a06c38; margin: 18px 4px 10px; font-weight: 700; }\n.group-title:first-child { margin-top: 2px; }\n.abroad-row, .amazon-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }\n.abroad-photo { width: 52px; height: 52px; }\n.abroad-body h3 { font-size: 15px; margin: 0 0 3px; }\n.abroad-body p { margin: 0 0 4px; font-size: 13.5px; color: #4a4d44; }\n.abroad-body p.decline { color: #9a3b19; }\n.small-link { font-size: 13px; padding: 0; }\n.country-status { font-size: 13px; color: #4a4d44; margin: 0 4px 10px; }\n.country-status.warn { color: #8a5a06; }\n.amazon-body { flex: 1; min-width: 0; }\n.amazon-title { font-size: 14px; margin: 0 0 4px; overflow-wrap: anywhere; }\n.amazon-price { margin: 0; font-size: 13.5px; font-weight: 700; color: #246342; }\n\n/* buzz tab */\n.signal { padding: 12px 14px; }\n.signal-top { display: flex; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }\n.signal-title { margin: 0 0 4px; font-size: 14.5px; overflow-wrap: anywhere; }\n.signal-heat { margin: 0 0 4px; font-size: 13px; color: #726c5e; }\n\n/* footer */\nfooter { color: #726c5e; font-size: 13px; padding: 4px 16px 16px; }\nfooter .panel { box-shadow: none; background: #f3eee4; margin-bottom: 10px; }\nfooter summary { cursor: pointer; font-weight: 600; font-size: 14px; }\nfooter p { overflow-wrap: anywhere; }\n.updated-at { padding-left: 2px; }\n\n/* bottom tab bar */\n#tabs {\n  position: fixed; left: 0; right: 0; bottom: 0; z-index: 7;\n  display: grid; grid-template-columns: repeat(4, 1fr);\n  background: #fffdf8f5; backdrop-filter: blur(8px);\n  border-top: 1px solid #eadfca;\n  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));\n  max-width: 480px; margin: 0 auto;\n  box-shadow: 0 -4px 14px rgba(0,0,0,.05);\n}\n#tabs button {\n  background: none; border: none; box-shadow: none; border-radius: 12px;\n  padding: 8px 2px; font-size: 13px; font-weight: 600; color: #726c5e;\n  min-height: 48px; display: flex; align-items: center; justify-content: center;\n}\n#tabs button.active { background: #e9f2ea; color: #1f6e46; }\n#tabs button:active { transform: none; box-shadow: none; }\n\n@media (min-width: 540px) {\n  main, header, footer, #tabs { max-width: 560px; }\n}\n@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }\n\n/* ===== v5「1688 值得进货」 ===== */\n.hbtns { display: flex; gap: 8px; align-items: center; }\n#cartBtn { height: 44px; padding: 0 12px; font-size: 14px; white-space: nowrap; display: flex; align-items: center; gap: 6px; }\n#cartBtn b { background: #c0652f; color: #fff; border-radius: 999px; padding: 0 7px; font-size: 12px; line-height: 20px; }\n.toolbar { padding: 8px 0; margin: 0; }\n.toolbar input[type=search] { width: 100%; padding: 10px 12px; border-radius: 12px; font-size: 15px; }\n.frow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }\n.frow::-webkit-scrollbar { display: none; }\n.frow select { font: inherit; font-size: 13.5px; border: 1px solid #e0d6c2; border-radius: 999px; padding: 6px 10px; background: #fff; flex-shrink: 0; }\n.fchip { flex-shrink: 0; border-radius: 999px; padding: 6px 12px; font-size: 13.5px; box-shadow: none; }\n.fchip.on { background: #2b795f; color: #fff; border-color: #2b795f; }\n.count { font-size: 13px; color: #6c6657; margin: 4px 0 10px; }\n.small { font-size: 12.5px; }\n.card.jh .fold { all: unset; display: block; width: 100%; cursor: pointer; }\n.card.jh .fold:focus-visible { outline: 3px solid #2b795f; border-radius: 10px; }\n.caret { color: #a06c38; font-size: 18px; padding-left: 4px; align-self: center; }\n.pill.score { background: #eef0fb; color: #3b4a8a; border-color: #d3d8f0; }\n.jh-sum { margin: 12px 0 4px; grid-template-columns: repeat(4, minmax(0, 1fr)); }\n.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }\n.chip { font-size: 12.5px; border-radius: 999px; padding: 3px 9px; background: #f1ece0; color: #5c5547; font-weight: 600; }\n.chip.lv-hi { background: #fdece3; color: #9a3b19; }\n.chip.lv-mid { background: #fff2cf; color: #8a5a06; }\n.chip.lv-lo { background: #e8f6ec; color: #1f6e46; }\n.sup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }\n.addbox { display: inline-flex; gap: 6px; align-items: center; }\n.addbox input { width: 76px; padding: 7px; }\nbutton.add { padding: 7px 12px; font-size: 14px; background: linear-gradient(#3a8f71, #2b795f); color: #fff; border-color: #2b795f; box-shadow: 0 2px 0 #1f5c47; }\n.shop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }\n.shop-head h2, .shop-sum h2, .cgroup h2, .csum h2 { font-size: 16px; margin: 0 0 6px; }\n.cgroup h2 small, .csum h2 small { display: block; font-size: 12.5px; color: #726c5e; font-weight: 500; }\n.otable { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-top: 6px; }\n.otable th { text-align: left; color: #837c6c; font-weight: 600; font-size: 12px; padding: 4px 4px; border-bottom: 1px solid #ece6d9; }\n.otable td { padding: 7px 4px; border-bottom: 1px dashed #f1ece0; vertical-align: middle; }\n.otable td.act { text-align: right; }\n.otable td.act .addbox input { width: 58px; }\n.otable td.act .addbox button.add { padding: 6px 8px; font-size: 12.5px; }\n.otable td.act a { font-size: 13px; margin-left: 6px; white-space: nowrap; }\n.clist { list-style: none; padding: 0; margin: 0; }\n.cline { border-top: 1px dashed #ece6d9; padding: 10px 0; }\n.cl-main b { display: block; font-size: 14px; overflow-wrap: anywhere; }\n.cl-main small { color: #837c6c; font-size: 12px; }\n.cl-num { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 14px; }\n.cl-num input { width: 84px; }\n.cl-act { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }\n.link-btn { all: unset; color: #9a3b19; font-size: 13.5px; cursor: pointer; text-decoration: underline; }\n.cbtns { display: flex; gap: 8px; flex-wrap: wrap; }\n.cbtns button { padding: 9px 14px; }\n.cbtns .danger { color: #9a3b19; }\n@media (max-width: 420px) {\n  .jh-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .otable th:nth-child(4), .otable td:nth-child(4) { display: none; }\n}\n\n/* ===== v5b 布局：手机单列；≥768 顶部导航 + 铺满；≥1024 左侧筛选栏 + 3 列；≥1440 4 列 ===== */\nhtml, body { overflow-x: hidden; max-width: 100%; }\n#layout { max-width: 480px; margin: 0 auto; padding: 0 16px; }\n#layout > main { padding: 0; max-width: none; }\n#side { position: sticky; top: 77px; z-index: 5; background: #fbf7efee; backdrop-filter: blur(6px); margin: 0 -16px; padding: 0 16px; }\n.grid > *, .card, .panel { min-width: 0; }\n.otable { table-layout: auto; }\n.otable td.act .addbox { flex-wrap: wrap; justify-content: flex-end; }\nimg, table { max-width: 100%; }\n#drawer { position: fixed; inset: 0; z-index: 20; }\n.dw-mask { position: absolute; inset: 0; background: rgba(30,30,20,.35); }\n.dw-panel { position: absolute; top: 0; right: 0; bottom: 0; width: min(460px, 92vw); background: #fbf7ef; box-shadow: -8px 0 30px rgba(0,0,0,.18); display: flex; flex-direction: column; }\n.dw-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid #eadfca; }\n.dw-head h2 { margin: 0; font-size: 17px; }\n#dwClose { width: 40px; height: 40px; padding: 0; border-radius: 50%; }\n#drawerBody { overflow-y: auto; overflow-x: hidden; padding: 14px 18px 24px; flex: 1; }\n#drawerBody .grid { display: block; }\n#drawerBody .grid > * { margin-bottom: 12px; }\nbody.drawer-open { overflow: hidden; }\n@media (min-width: 540px) and (max-width: 767px) { #layout { max-width: 560px; } }\n@media (min-width: 768px) {\n  body { padding-bottom: 24px; }\n  header, #notice, #layout, footer { max-width: 1600px; padding-left: 24px; padding-right: 24px; }\n  header { position: static; border-bottom: none; padding-top: 14px; padding-bottom: 8px; backdrop-filter: none; background: transparent; }\n  #tabs { position: sticky; top: 0; bottom: auto; max-width: none; margin: 0; display: flex; justify-content: center; gap: 4px;\n    padding: 6px max(24px, calc((100vw - 1600px) / 2 + 24px)); border-top: none; border-bottom: 1px solid #eadfca; box-shadow: 0 4px 12px rgba(0,0,0,.04); }\n  #tabs button { min-height: 40px; padding: 6px 22px; font-size: 15px; flex: 0 0 auto; }\n  #tabs button.active { box-shadow: inset 0 -3px 0 #2b795f; }\n  #side { top: 53px; margin: 0; padding: 0; }\n  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }\n  .grid > * { margin-bottom: 0; }\n  .grid + *, .more.grid { margin-top: 14px; }\n  .card, .panel { padding: 12px; border-radius: 14px; }\n  .card-head h2, .compare-head h2 { font-size: 15.5px; }\n  .card-photo { width: 52px; height: 52px; }\n  .supplier { padding: 8px 10px; }\n  .sup-title { font-size: 12.5px; margin: 2px 0 6px; }\n  .explain { margin: 8px 0 12px; padding: 10px 12px; font-size: 13px; }\n}\n@media (min-width: 1024px) {\n  body.has-side #layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }\n  #side { top: 64px; background: #fff; border: 1px solid #ece6d9; border-radius: 14px; padding: 12px 14px; box-shadow: 0 4px 16px #52462d0d; max-height: calc(100vh - 80px); overflow-y: auto; }\n  #side .toolbar { padding: 0; }\n  #side .frow { flex-direction: column; align-items: stretch; gap: 8px; margin-top: 10px; }\n  #side .frow select, #side .fchip { width: 100%; text-align: left; border-radius: 10px; padding: 8px 12px; }\n  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }\n  .jh-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }\n  .sup-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }\n  .otable th:nth-child(4), .otable td:nth-child(4) { display: none; }\n  .otable td.act .addbox input { width: 52px; }\n}\n@media (min-width: 1440px) {\n  .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }\n}\n";
-  var V5_BODY = "<header>\n  <div class=\"header-text\">\n    <p class=\"eyebrow\">飞总的进货参考 · moomin.vip</p>\n    <h1>1688 值得进货</h1>\n  </div>\n  <div class=\"hbtns\"><a class=\"back-simple\" href=\"./\">← 简单版</a><button id=\"cartBtn\" aria-label=\"进货单\">🧾 进货单</button><button id=\"refresh\" aria-label=\"刷新数据\">↻</button></div>\n</header>\n<nav id=\"tabs\" aria-label=\"页面分类\"></nav>\n<p id=\"notice\" role=\"status\">正在加载…</p>\n<div id=\"layout\"><aside id=\"side\" aria-label=\"搜索和筛选\" hidden></aside><main id=\"content\"></main></div>\n<footer id=\"footer\"></footer>\n<div id=\"drawer\" hidden><div class=\"dw-mask\" data-close></div><section class=\"dw-panel\" role=\"dialog\" aria-label=\"进货单\"><div class=\"dw-head\"><h2>🧾 进货单</h2><button id=\"dwClose\" aria-label=\"关闭\">✕</button></div><div id=\"drawerBody\"></div></section></div>";
-  var V7_BODY = "<header class=\"s-head\">\n  <div>\n    <h1>进货 · 我店里的款</h1>\n    <p class=\"s-sub\" id=\"sum\">正在加载…</p>\n  </div>\n  <details class=\"s-more\">\n    <summary>更多</summary>\n    <nav>\n      <a href=\"./\">← 推荐厂家</a><a href=\"#shop\">我的店铺（明细）</a>\n      <a href=\"#hot\">爆品热度</a>\n      <a href=\"#buzz\">热议</a>\n      <a href=\"#cart\">进货单</a>\n      <a href=\"#jh\">爆品进货表</a>\n    </nav>\n  </details>\n</header>\n<div class=\"s-bar\">\n  <div id=\"views\" class=\"s-views\" role=\"tablist\"></div>\n  <div class=\"s-filters\">\n    <input id=\"q\" type=\"search\" placeholder=\"搜图案或机型，比如 小熊、16 pro max\" aria-label=\"搜索\">\n    <select id=\"model\" aria-label=\"机型\"></select>\n  </div>\n  <div id=\"chips\" class=\"s-chips\" role=\"group\" aria-label=\"壳型\"></div>\n</div>\n<p id=\"notice\" class=\"s-notice\" role=\"status\"></p>\n<p id=\"count\" class=\"s-count\"></p>\n<main id=\"list\" class=\"s-grid\"></main>\n<div class=\"s-morewrap\"><button id=\"moreBtn\" hidden></button></div>\n<footer class=\"s-foot\">\n  <p class=\"s-links\">更多：<a href=\"#shop\">我的店铺</a> · <a href=\"#hot\">爆品热度</a> · <a href=\"#buzz\">热议</a> · <a href=\"#cart\">进货单</a></p>\n  <p id=\"updated\"></p>\n</footer>";
+  var V5_BODY = "<header>\n  <div class=\"header-text\">\n    <p class=\"eyebrow\">进货参考</p>\n    <h1>1688 值得进货</h1>\n  </div>\n  <div class=\"hbtns\"><a class=\"back-simple\" href=\"./\">← 简单版</a><button id=\"cartBtn\" aria-label=\"进货单\">🧾 进货单</button><button id=\"refresh\" aria-label=\"刷新数据\">↻</button></div>\n</header>\n<nav id=\"tabs\" aria-label=\"页面分类\"></nav>\n<p id=\"notice\" role=\"status\">正在加载…</p>\n<div id=\"layout\"><aside id=\"side\" aria-label=\"搜索和筛选\" hidden></aside><main id=\"content\"></main></div>\n<footer id=\"footer\"></footer>\n<div id=\"drawer\" hidden><div class=\"dw-mask\" data-close></div><section class=\"dw-panel\" role=\"dialog\" aria-label=\"进货单\"><div class=\"dw-head\"><h2>🧾 进货单</h2><button id=\"dwClose\" aria-label=\"关闭\">✕</button></div><div id=\"drawerBody\"></div></section></div>";
+  var V7_BODY = "<header class=\"s-head\">\n  <div>\n    <h1>进货 · 我店里的款</h1>\n    <p class=\"s-sub\" id=\"sum\">正在加载…</p>\n  </div>\n  <details class=\"s-more\">\n    <summary>更多</summary>\n    <nav>\n      <a href=\"./\">← 推荐厂家</a><a href=\"#hot\">爆品热度</a>\n      <a href=\"#buzz\">热议</a>\n      <a href=\"#cart\">进货单</a>\n      <a href=\"#jh\">爆品进货表</a>\n    </nav>\n  </details>\n</header>\n<div class=\"s-bar\">\n  <div id=\"views\" class=\"s-views\" role=\"tablist\"></div>\n  <div class=\"s-filters\">\n    <input id=\"q\" type=\"search\" placeholder=\"搜图案或机型，比如 小熊、16 pro max\" aria-label=\"搜索\">\n    <select id=\"model\" aria-label=\"机型\"></select>\n  </div>\n  <div id=\"chips\" class=\"s-chips\" role=\"group\" aria-label=\"壳型\"></div>\n</div>\n<p id=\"notice\" class=\"s-notice\" role=\"status\"></p>\n<p id=\"count\" class=\"s-count\"></p>\n<main id=\"list\" class=\"s-grid\"></main>\n<div class=\"s-morewrap\"><button id=\"moreBtn\" hidden></button></div>\n<footer class=\"s-foot\">\n  <p class=\"s-links\">更多：<a href=\"#hot\">爆品热度</a> · <a href=\"#buzz\">热议</a> · <a href=\"#cart\">进货单</a></p>\n  <p id=\"updated\"></p>\n</footer>";
 function runV5(START) {
   'use strict';
   // Verdict thresholds: hot >=40; buy >=25 OR >=15 with premium >=10% / daily wants >=100.
   var RULES = { hot: 40, buy: 25, emerging: 15, premium: 0.10, dailyWant: 100 };
-  var data = {}, displayedRows = [], active = START || 'jh', defaults = { ship: 15, kg: 0.3, mult: 2.5 };
+  var data = {}, displayedRows = [], active = START || 'hot', defaults = { ship: 15, kg: 0.3, mult: 2.5 };
   var settings = obj(parse(read('baopin_v5_settings')));
   // Migrate v4's saved settings once: v5 key is empty but the old key has usable numbers.
   if (!read('baopin_v5_settings')) {
@@ -812,8 +850,8 @@ function runV5(START) {
   function pct(v) { return Math.round(v) + '%'; }
   function title(p) { return typeof p.t === 'string' && p.t ? p.t : '暂无商品名'; }
   function path(p) { return typeof p.th === 'string' && /^thumbs\/[a-zA-Z0-9_-]+\.webp$/.test(p.th) ? p.th : ''; }
-  function initials(p) { var t = title(p), words = t.split(/\s+/); return /^[a-z]/i.test(t) && words.length > 1 ? words[0].charAt(0) + words[1].charAt(0) : t.slice(0, 2); }
-  function photo(p, cls) { return path(p) ? '<img class="photo ' + (cls || '') + '" src="./' + esc(path(p)) + '" alt="' + esc(title(p)) + '" loading="lazy">' : '<div class="photo placeholder ' + (cls || '') + '" aria-label="' + esc(title(p)) + '">' + esc(initials(p)) + '</div>'; }
+  // No image -> nothing, never a text/emoji placeholder tile pretending to be a normal state.
+  function photo(p, cls) { return path(p) ? '<img class="photo ' + (cls || '') + '" src="./' + esc(path(p)) + '" alt="' + esc(title(p)) + '" loading="lazy" referrerpolicy="no-referrer">' : ''; }
   function cost(p) { var c = obj(p.cost); return num(c.p) ? c.p : num(p.sp) ? p.sp : null; }
   function basis(p) { var b = str(obj(p.cost).b); return /速卖通|ali/i.test(b) ? '速卖通' : '1688'; }
   // Sell price: real 闲鱼/得物 price when comparable (cost >= 10% of it, guards unit/set mismatch); else cost x multiplier.
@@ -949,6 +987,7 @@ function runV5(START) {
   }
 
   function card(p, i) {
+    if (!path(p)) return '';
     var v = verdict(p), rs = reason(p);
     return '<article class="card" data-item="' + i + '">' +
       '<div class="card-top">' + photo(p, 'card-photo') +
@@ -964,6 +1003,7 @@ function runV5(START) {
   }
 
   function comparison(p, i) {
+    if (!path(p)) return '';
     var c = cost(p), x = obj(p.xy), d = obj(p.dw), a = obj(p.ali), s = obj(p.s88), cells = [];
     function cell(label, value) { cells.push('<div><dt>' + label + '</dt><dd>' + esc(value) + '</dd></div>'); }
     if (c !== null) cell('进价约', yuan(c) + '（' + basis(p) + '）' + (/未核实/.test(str(obj(p.cost).b)) ? ' · 未核实' : ''));
@@ -1007,7 +1047,7 @@ function runV5(START) {
   }
   function extraSourcing() {
     return arr(data.hy_extra).map(obj).filter(function (h) { return arr(h.rows).length; }).map(function (h) {
-      return '<article class="panel comparison sourcing-extra"><div class="compare-head"><div class="photo placeholder compare-photo">📱</div><h2>' + esc(str(h.name)) + ' 货源' + (typeof h.note === 'string' ? ' <small class="tag">' + esc(h.note) + '</small>' : '') + '</h2></div>' +
+      return '<article class="panel comparison sourcing-extra"><div class="compare-head"><h2>' + esc(str(h.name)) + ' 货源' + (typeof h.note === 'string' ? ' <small class="tag">' + esc(h.note) + '</small>' : '') + '</h2></div>' +
         '<button class="more-toggle sourcing-toggle" data-more aria-expanded="true">收起货源（' + arr(h.rows).length + ' 家） ▴</button><div class="more sourcing">' + sourcingBody(h) + '</div></article>';
     }).join('');
   }
@@ -1153,6 +1193,7 @@ function runV5(START) {
   function countryMoveRow(p, key, v) {
     var badge = arr(p.b).map(obj).filter(function (b) { return typeof b.label === 'string' && (b.label.indexOf(key) >= 0 || b.label.indexOf(COUNTRY_NAME[key]) >= 0); })[0] || {};
     var small = /量太小/.test(str(badge.label));
+    if (!path(p)) return '';
     return '<article class="panel abroad-row">' + photo(p, 'abroad-photo') +
       '<div class="abroad-body"><h3>' + esc(title(p)) + '</h3>' +
       '<p class="' + (v < 0 ? 'decline' : '') + '">' + (v >= 0 ? '+' : '') + pct(v) + (small ? '（搜索人数还不多）' : '') + '</p>' +
@@ -1163,8 +1204,9 @@ function runV5(START) {
     var withVal = rows.map(function (p) { return { p: p, v: obj(p.gt)[key] }; }).filter(function (r) { return num(r.v); });
     var up = withVal.filter(function (r) { return r.v > 0; }).sort(function (a, b) { return b.v - a.v; }).slice(0, 3);
     var down = withVal.filter(function (r) { return r.v < 0; }).sort(function (a, b) { return a.v - b.v; }).slice(0, 3);
-    var body = up.map(function (r) { return countryMoveRow(r.p, key, r.v); }).join('');
-    if (down.length) body += '<p class="muted">搜索在下降：</p>' + down.map(function (r) { return countryMoveRow(r.p, key, r.v); }).join('');
+    var body = up.map(function (r) { return countryMoveRow(r.p, key, r.v); }).filter(Boolean).join('');
+    var downHtml = down.map(function (r) { return countryMoveRow(r.p, key, r.v); }).filter(Boolean).join('');
+    if (downHtml) body += '<p class="muted">搜索在下降：</p>' + downHtml;
     if (!up.length && !down.length) body = '<p class="muted">这批商品里暂时看不出' + label + '搜索的明显变化。</p>';
     return '<h3 class="group-title">' + flag + ' ' + label + '</h3>' + countryStatusLine(key, label, flag) + body;
   }
@@ -1205,7 +1247,7 @@ function runV5(START) {
     return html || '<p class="muted">暂无数据。</p>';
   }
 
-  // ===== v5「1688 值得进货」: 进货 / 我的店铺 / 进货单（只存本机浏览器，不代付、不碰 1688 登录） =====
+  // ===== v5「1688 值得进货」: 进货 / 进货单（只存本机浏览器，不代付、不碰 1688 登录） =====
   var CART_KEY = 'baopin_jh_cart', cart = arr(parse(read(CART_KEY))).filter(function (x) { return x && typeof x === 'object' && url(x.u); });
   var filters = { q: '', cat: '', has: false, m3: false, moq10: false }, sortBy = 'mult', folded = {};
   function jh() { return obj(data.jh); }
@@ -1259,9 +1301,10 @@ function runV5(START) {
       '<div class="sup-actions">' + (k ? qtyBox(k, r.mq) : '') + link(r.u, '去 1688 看 ›', 'sup-link') + '</div></li>';
   }
   function jhCard(it) {
+    var ph = photo({ t: it.name, th: it.th }, 'card-photo');
+    if (!ph) return '';
     var rows = arr(it.rows).map(obj), pk = obj(it.pick), pi = num(pk.i) && pk.i < rows.length ? pk.i : 0, best = rows[pi] || {}, others = rows.filter(function (_, i) { return i !== pi; });
     var fold = folded[it.key] === true, pt = obj(it.parts);
-    var ph = it.kind === 'case' ? '<div class="photo placeholder card-photo">📱</div>' : photo({ t: it.name, th: it.th }, 'card-photo');
     var multPill = it.odd ? '<span class="pill risk">⚠️ 价差异常 ' + times(it.mult) + '</span>' : num(it.mult) ? '<span class="pill ' + (it.mult >= 3 ? 'buy' : 'wait') + '">利润 ' + times(it.mult) + '</span>' : '<span class="pill wait">卖价未知</span>';
     return '<article class="card jh' + (fold ? ' folded' : '') + '" data-key="' + esc(it.key) + '">' +
       '<button class="fold" data-fold="' + esc(it.key) + '" aria-expanded="' + !fold + '"><div class="card-top">' + ph + '<div class="card-head"><h2>' + esc(str(it.name)) + '</h2><div class="tags"><span class="tag">' + esc(str(it.cat)) + '</span>' + multPill + (it.ip ? '<span class="pill risk">仅供比价</span>' : '') + '<span class="pill score">进货分 ' + Math.round(it.score) + '</span></div></div><span class="caret">' + (fold ? '▾' : '▴') + '</span></div></button>' +
@@ -1285,7 +1328,7 @@ function runV5(START) {
     list.sort(function (a, b) { return key(b) - key(a) || (b.score || 0) - (a.score || 0); });
     var w = typeof jh().weights === 'string' ? jh().weights : '';
     return toolbar(cats, true) + '<p class="count span2">' + list.length + ' 个可进货（共 ' + items.length + '）' + (w ? ' · <span class="muted">' + esc(w) + '</span>' : '') + '</p>' +
-      '<div class="grid">' + (list.map(jhCard).join('') || '<p class="panel">没有符合筛选的商品。</p>') + '</div>';
+      '<div class="grid">' + (list.map(jhCard).filter(Boolean).join('') || '<p class="panel">没有符合筛选的商品。</p>') + '</div>';
   }
   function shopView() {
     addable = {};
@@ -1293,11 +1336,11 @@ function runV5(START) {
     var q = filters.q.trim().toLowerCase();
     var shown = groups.filter(function (g) { return !q || (str(g.model) + ' ' + str(g.type) + ' ' + arr(g.designs).join(' ')).toLowerCase().indexOf(q) >= 0; });
     var types = obj(s.types), tlist = Object.keys(types).map(function (k) { return k + ' ' + types[k]; }).join(' · ');
-    var head = '<section class="panel span2 shop-sum"><h2>moomin.vip 在售：' + (num(s.total) ? s.total : '暂无') + ' 件</h2>' +
+    var head = '<section class="panel span2 shop-sum"><h2>在售清单已从公开页移除</h2>' +
       '<p>手机壳 ' + nint(s.cases) + ' 件 · 配件 ' + nint(s.acc) + ' 件 · 壳型：' + esc(tlist) + '</p>' +
       '<p class="muted small">在售清单：' + esc(str(s.src)) + '（只读，抓取于 ' + esc(day(s.at)) + '）· 汇率：1 美元 = ¥' + (num(fx.rate) ? Math.round(fx.rate * 1000) / 1000 : '暂无') + '（' + esc(str(fx.src)) + '，' + esc(day(fx.at)) + '；' + esc(str(fx.note)) + '）</p>' +
       '<p class="muted small">' + esc(str(s.note)) + '</p>' +
-      '<p class="muted small">图案级绑定（bindings.json）：' + (s.bindings || s.bindings === 0 ? nint(s.bindings) + ' 款' : '暂空，飞总填好后按绑定的 1688 链接配货') + '</p></section>';
+      '<p class="muted small">图案级绑定（bindings.json）：' + (s.bindings || s.bindings === 0 ? nint(s.bindings) + ' 款' : '暂空，待绑定 1688 链接后配货') + '</p></section>';
     function groupCard(g) {
       var offers = arr(g.offers).map(obj);
       var rows = offers.map(function (o) {
@@ -1323,7 +1366,7 @@ function runV5(START) {
   function cartGroups() { var g = {}, order = []; cart.forEach(function (c, i) { if (!g[c.shop]) { g[c.shop] = []; order.push(c.shop); } g[c.shop].push(i); }); return order.map(function (s) { return [s, g[s]]; }); }
   function lineTotal(c) { var q = num(c.qty) ? c.qty : 1, p = tierPrice(c.tn, q); return p === null ? 0 : p * q; }
   function cartView() {
-    if (!cart.length) return '<section class="panel"><h2>进货单是空的</h2><p class="muted">在「进货」或「我的店铺」里点「＋进货单」把供应商加进来，数量可以随时改。进货单只存在这台手机/电脑的浏览器里。</p></section>';
+    if (!cart.length) return '<section class="panel"><h2>进货单是空的</h2><p class="muted">在有货源的卡片里点「＋进货单」把供应商加进来，数量可以随时改。进货单只存在这台手机/电脑的浏览器里。</p></section>';
     var total = 0;
     var html = cartGroups().map(function (g) {
       var sub = 0; g[1].forEach(function (i) { sub += lineTotal(cart[i]); }); total += sub;
@@ -1363,8 +1406,6 @@ function runV5(START) {
   }
 
   var tabs = [
-    ['jh', '进货', '只列有 1688 货源的，默认按利润倍数从高到低；推荐供应商已展开，填数量点「＋进货单」，再到进货单统一去 1688 下单。IP 款未核实授权，仅供比价。'],
-    ['shop', '我的店铺', 'moomin.vip 正在卖的手机壳按机型×壳型汇总，配上 1688 空壳货源，按汇率算单件毛利（未含印图和运费）。'],
     ['hot', '爆品热度', '全网热度排行（有图先排，再按热度）。底部「海外机会」看泰国、越南、柬埔寨和美国亚马逊。'],
     ['buzz', '热议', '小红书、抖音、微博等平台上正在热议的内容，点开看原帖。']
   ];
@@ -1380,13 +1421,11 @@ function runV5(START) {
   function refreshCart() { if (drawerOpen) renderDrawer(); if (active === 'cart') renderContent(); }
   function renderContent() {
     var rows = sortedRows(), html = ''; sideHtml = '';
-    if (active === 'jh') { displayedRows = []; html = jhView(); }
-    else if (active === 'shop') { displayedRows = []; html = shopView(); }
-    else if (active === 'cart') { displayedRows = []; html = cartView(); }
+    if (active === 'cart') { displayedRows = []; html = cartView(); }
     else if (active === 'hot') {
       var cats = []; rows.forEach(function (p) { if (p.c && cats.indexOf(p.c) < 0) cats.push(p.c); });
       var list = rows.filter(hotPass); displayedRows = list;
-      html = toolbar(cats, false) + reviewCard(rows) + '<div class="grid">' + (list.map(card).join('') || '<p class="panel">没有符合筛选的商品。</p>') + '</div>' +
+      html = toolbar(cats, false) + reviewCard(rows) + '<div class="grid">' + (list.map(card).filter(Boolean).join('') || '<p class="panel">没有符合筛选的商品。</p>') + '</div>' +
         '<button class="more-toggle span2" data-more aria-expanded="false">看海外机会 ▾</button><div class="more" hidden>' +
         countrySection(rows, 'TH', '泰国', '🇹🇭') + countrySection(rows, 'VN', '越南', '🇻🇳') + countrySection(rows, 'KH', '柬埔寨', '🇰🇭') +
         '<h3 class="group-title">美国亚马逊热卖手机配件</h3>' + amazonList() + overseasFullSection() + '</div>';
@@ -1411,7 +1450,7 @@ function runV5(START) {
     saveCart();
     el('content').innerHTML = freshnessInfo().banner + '<p class="explain">' + tab[2] + '</p><div id="list"></div>';
     renderContent();
-    el('footer').innerHTML = '<details class="panel"><summary>这些数据从哪来？</summary><p>热度参考网上讨论、搜索变化、成交和二手市场。价格来自公开商品页；进货前请核实授权、质量和实际报价。</p><p>进货页的利润倍数 = 参考卖价 ÷ 推荐供应商单价；卖价用闲鱼成交中位价/得物最低价，手机壳用 moomin.vip 售价 × 汇率。都是估算，照片和 1688 链接不代表正品授权。</p></details><p class="updated-at">数据更新于 ' + esc(freshnessInfo().age) + '</p>';
+    el('footer').innerHTML = '<details class="panel"><summary>这些数据从哪来？</summary><p>热度参考网上讨论、搜索变化、成交和二手市场。价格来自公开商品页；进货前请核实授权、质量和实际报价。照片和 1688 链接不代表正品授权。</p></details><p class="updated-at">数据更新于 ' + esc(freshnessInfo().age) + '</p>';
   }
 
   Object.keys(defaults).forEach(function (k) { var n = Number(settings[k]); settings[k] = settings[k] !== null && settings[k] !== '' && isFinite(n) && n >= 0 ? n : defaults[k]; });
@@ -1483,9 +1522,8 @@ function runV5(START) {
     if (e.target.id === 'fcat') { filters.cat = e.target.value; renderContent(); }
     if (e.target.id === 'sort') { sortBy = e.target.value; renderContent(); }
   });
-  document.addEventListener('error', function (e) {
-    if (e.target.tagName === 'IMG') { var tile = document.createElement('div'); tile.className = 'photo placeholder ' + e.target.className.replace('photo', '').trim(); tile.textContent = (e.target.alt || '').slice(0, 2); e.target.parentNode.replaceChild(tile, e.target); }
-  }, true);
+  // Broken-image cleanup is bound once, globally, in bindImgErrorCleanup() — it covers this view too
+  // since it's attached to document and outlives this view's own DOM.
 
   function load() {
     el('notice').textContent = '正在刷新…';
@@ -1498,12 +1536,12 @@ function runV5(START) {
       // Fall back to v4's offline cache too, so a user migrating from the old page still gets last-known data.
       var cached = parse(read('baopin_v5_data'));
       if (!(cached && typeof cached === 'object' && !Array.isArray(cached))) cached = parse(read('baopin_h5_data'));
-      if (cached && typeof cached === 'object' && !Array.isArray(cached)) { data = cached; render(); el('notice').textContent = '网络暂时不通，显示上次的数据。'; }
+      if (cached && typeof cached === 'object' && !Array.isArray(cached)) { data = stripPrivate(cached); render(); el('notice').textContent = '网络暂时不通，显示上次的数据。'; }
       else el('notice').textContent = '加载失败，请点击刷新重试。';
     }
     xhr.onload = function () {
       var d = parse(xhr.responseText);
-      if (xhr.status >= 200 && xhr.status < 300 && d && typeof d === 'object' && !Array.isArray(d)) { data = d; save('baopin_v5_data', JSON.stringify(d)); render(); el('notice').textContent = ''; el('refresh').disabled = false; }
+      if (xhr.status >= 200 && xhr.status < 300 && d && typeof d === 'object' && !Array.isArray(d)) { data = stripPrivate(d); save('baopin_v5_data', JSON.stringify(data)); render(); el('notice').textContent = ''; el('refresh').disabled = false; }
       else fail();
     };
     xhr.onerror = fail;

@@ -15,8 +15,8 @@
       "slug": "phone-cases",
       "label": "手机壳",
       "file": "categories/phone-cases.json",
-      "bytes": 10759,
-      "sha256": "c97f5c174f2cc8d5514f7c53a2033fdde2927305d2e2636d74aed75bfcb7d1ad",
+      "bytes": 12487,
+      "sha256": "3cc3e54df2dbef8217cf45eea26b6a147f60e93ba888cda7a9545f20cf36c544",
       "suppliers": 21,
       "themes": 0
     },
@@ -24,8 +24,8 @@
       "slug": "accessories",
       "label": "数码配件",
       "file": "categories/accessories.json",
-      "bytes": 13364,
-      "sha256": "e52b8aba2cd78e33c9ff2b61773c2d24433b47bf46333fa93e4f383b6b7e95cc",
+      "bytes": 15254,
+      "sha256": "00c5acc47b40b622c517cd120c521e2fba1394dd5509f72a007b9072902840ad",
       "suppliers": 30,
       "themes": 0
     },
@@ -68,16 +68,16 @@
   ],
   "files": {
     "purchase_gate.json": {
-      "bytes": 310747,
-      "sha256": "277d275377036d9d96da71fc2f797f29f6c37d2d596ee2f518ab75cd002ad5a4"
+      "bytes": 310663,
+      "sha256": "50b95d250a3982e2ea5bd64094f204f2ffd002bd3f43455bdba39dcd9ae0fdf5"
     },
     "ip_blocklist.json": {
       "bytes": 1895,
       "sha256": "534ff1c7bec144d112f7d1531e6c01195f25d05fdb657c0fb2f701ee96f765c1"
     },
     "data.json": {
-      "bytes": 200382,
-      "sha256": "a852cc1e8cc46b2ccf3aea302b544f867327ebc54d26c2f42e2f8de1b08eb1d4"
+      "bytes": 72576,
+      "sha256": "2a5a0775044482a33df427d06caad71e94b72cb851b2ce248d61090a36be7a24"
     }
   }
 }
