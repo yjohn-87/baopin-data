@@ -38,6 +38,7 @@
       return '';
     } catch (e) { return ''; }
   }
+  function safeThumb(th) { return /^thumbs\/[A-Za-z0-9_.-]+\.webp$/.test(str(th)) ? str(th) : ''; }
   function yuan(v) { return num(v) ? '¥' + Math.round(v * 100) / 100 : ''; }
   function range(a, b) { return num(a) ? yuan(a) + (num(b) && b !== a ? '–' + Math.round(b * 100) / 100 : '') : ''; }
   function iph(m) { m = arr(m); return m.length ? 'iPhone ' + m[0] + (m[1] !== m[0] ? '–' + m[1] : '') : ''; }
@@ -304,7 +305,9 @@
 
   function buyRow(b, first, hasClear) {
     b = obj(b);
-    var im = /^img\/ibank\/[^"'<>]+$/.test(str(b.im)) ? '<img src="https://cbu01.alicdn.com/' + esc(b.im) + '_120x120.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="v-ph">📱</span>';
+    var thumb = safeThumb(b.th);
+    var im = thumb ? '<img src="' + esc(thumb) + '" alt="" loading="lazy">' :
+      (/^img\/ibank\/[^"'<>]+$/.test(str(b.im)) ? '<img src="https://cbu01.alicdn.com/' + esc(b.im) + '_120x120.jpg" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<span class="v-ph">📱</span>');
     var u = offer(b.o);
     var ctl = '';
     if (u && isClear(u)) ctl = extLink(u, first ? '去 1688 下单' : '下这款', first ? 's-buy' : 'v-buy2');
@@ -340,23 +343,45 @@
     if (src) return '原创无版权风格 · ' + src;
     return '原创无版权风格 · 点击直达 1688 搜同款';
   }
+  function themeOfferRow(o, first) {
+    o = obj(o);
+    var thumb = safeThumb(o.th);
+    var img = thumb ? '<img src="' + esc(thumb) + '" alt="" loading="lazy">' : '<span class="v-ph">🛍️</span>';
+    var u = okUrl(o.u) || offer(o.o);
+    return '<div class="v-buy v-buy-theme' + (first ? ' first' : '') + '">' + img + '<div class="v-bt"><p class="v-btitle">' + esc(o.t) + '</p></div></div>' +
+      extLink(u, '去 1688 下单', first ? 's-buy' : 'v-buy2');
+  }
+  function simpleOfferCard(o) {
+    o = obj(o);
+    var thumb = safeThumb(o.th);
+    var img = thumb ? '<img src="' + esc(thumb) + '" alt="" loading="lazy">' : '<span class="v-ph">🛍️</span>';
+    var u = okUrl(o.u) || offer(o.o);
+    return '<article class="s-card v-card simple-card"><div class="s-body">' +
+      '<div class="v-simple-cover">' + img + '</div>' +
+      '<p class="v-btitle v-simple-title">' + esc(o.t) + '</p>' +
+      extLink(u, '去 1688 下单', 's-buy') +
+      '</div></article>';
+  }
   function themeCard(th) {
-    var btn = '';
-    var offers = arr(th.offers);
-    var i, u;
-    for (i = 0; i < offers.length; i++) {
-      u = okUrl(offers[i].u) || offer(offers[i].o);
-      if (u && isClear(u)) btn += extLink(u, '去 1688 下单', 's-buy');
-    }
-    if (th.purchase_ok && th.ip === 'clear' && th.search_u && isClear(th.search_u)) {
-      btn += extLink(th.search_u, '去 1688 搜同款', 's-buy');
-    } else if (!btn) {
-      btn = closedLabel(th.search_u || '');
-    }
+    th = obj(th);
+    var offers = arr(th.offers).map(obj).filter(function (o) { return o && (o.t || o.o); });
     var tags = [];
     if (num(th.cute_score) && th.cute_score >= 60) tags.push('可爱风');
     if (th.buzz) tags.push('多源热议');
+    if (offers.length) {
+      return '<article class="s-card v-card th-card th-card-offers"><div class="s-body">' +
+        '<div class="v-head"><h2>' + esc(th.n) + '</h2></div>' +
+        (tags.length ? '<p class="v-meta">' + esc(tags.join(' · ')) + '</p>' : '') +
+        offers.map(function (o, i) { return themeOfferRow(o, i === 0); }).join('') +
+        '</div></article>';
+    }
     tags.push('销量未知');
+    var btn;
+    if (th.purchase_ok && th.ip === 'clear' && th.search_u && isClear(th.search_u)) {
+      btn = extLink(th.search_u, '去 1688 搜同款', 's-buy');
+    } else {
+      btn = closedLabel(th.search_u || '');
+    }
     var blurb = themeBlurb(th);
     return '<article class="s-card v-card th-card"><div class="s-body">' +
       '<div class="v-head"><h2>' + esc(th.n) + '</h2></div>' +
@@ -538,12 +563,18 @@
     renderSub(types);
     var html = '';
     var ts = types.filter(function (t) { return !state.typ || t.type === state.typ; });
-    var cards = 0;
     ts.forEach(function (t) {
       var tops = arr(t.top);
       if (!tops.length) return;
-      html += '<section class="v-sec"><h2 class="v-sech">' + esc(t.label || t.type) + ' <small>' + tops.length + ' 家</small></h2><div class="s-grid v-grid">';
-      tops.forEach(function (s, i) { html += card(s, i, t.label || t.type); cards++; });
+      var simpleN = tops.filter(function (s) { return s && s.kind === 'offer'; }).length;
+      var factoryN = tops.length - simpleN;
+      var countLabel = factoryN && simpleN ? (factoryN + ' 家 · ' + simpleN + ' 款') : (simpleN ? simpleN + ' 款' : factoryN + ' 家');
+      html += '<section class="v-sec"><h2 class="v-sech">' + esc(t.label || t.type) + ' <small>' + countLabel + '</small></h2><div class="s-grid v-grid">';
+      var fi = 0;
+      tops.forEach(function (s) {
+        if (s && s.kind === 'offer') { html += simpleOfferCard(s); }
+        else { html += card(s, fi, t.label || t.type); fi++; }
+      });
       html += '</div></section>';
     });
     var shownThemes = themes.filter(passFilter);
@@ -554,11 +585,14 @@
     }
     if (!html) html = '<p class="p-empty">本轮没有符合筛选的卡片。新类宁缺毋滥，不为凑数放行。</p>';
     el('list').innerHTML = html;
-    var shopN = 0;
-    ts.forEach(function (t) { shopN += arr(t.top).length; });
+    var shopN = 0, simpleN = 0;
+    ts.forEach(function (t) {
+      arr(t.top).forEach(function (s) { if (s && s.kind === 'offer') simpleN++; else shopN++; });
+    });
     var bits = [primary.label];
     if (types.length) bits.push(types.length + ' 个细分');
     if (shopN) bits.push(shopN + ' 张厂家卡');
+    if (simpleN) bits.push(simpleN + ' 款推荐');
     if (themes.length) bits.push(themes.length + ' 个主题');
     if (state.fallback) bits.push('分片暂不可用，已回退旧快照');
     el('sum').textContent = bits.join(' · ');

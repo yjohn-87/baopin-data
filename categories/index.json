@@ -1,8 +1,8 @@
 {
   "v": 10,
-  "release_id": "v10-preview-20261124",
-  "generated_at": "2026-11-24T12:43:20.912560+08:00",
-  "generated_at_label": "2026-11-24 12:43 (UTC+8)",
+  "release_id": "v10-preview-20261205b",
+  "generated_at": "2026-12-05T21:20:36+08:00",
+  "generated_at_label": "2026-12-05 21:20 (UTC+8)",
   "source_snapshot_at": "2026-11-01T11:20:34.852704+00:00",
   "source_snapshot_label": "2026-11-01 19:20 (UTC+8)",
   "filters": {
@@ -15,8 +15,8 @@
       "slug": "phone-cases",
       "label": "手机壳",
       "file": "categories/phone-cases.json",
-      "bytes": 12487,
-      "sha256": "3cc3e54df2dbef8217cf45eea26b6a147f60e93ba888cda7a9545f20cf36c544",
+      "bytes": 12481,
+      "sha256": "0864054904f5cbb3652bf0bdf932b9a4200a8b0e2ec358374b60c629b0f6ac9b",
       "suppliers": 21,
       "themes": 0
     },
@@ -24,17 +24,17 @@
       "slug": "accessories",
       "label": "数码配件",
       "file": "categories/accessories.json",
-      "bytes": 15254,
-      "sha256": "00c5acc47b40b622c517cd120c521e2fba1394dd5509f72a007b9072902840ad",
-      "suppliers": 30,
+      "bytes": 16894,
+      "sha256": "a7b2f0ef4c73b18519aa37f3958b1e8e3105c8f8bcd34081db191fc4626dcd68",
+      "suppliers": 28,
       "themes": 0
     },
     {
       "slug": "charms",
       "label": "包挂挂件",
       "file": "categories/charms.json",
-      "bytes": 5177,
-      "sha256": "40f425cc3901edb2d3607200e14bd5641bdbb666a05fed152c2e6d9cb55ad51b",
+      "bytes": 6900,
+      "sha256": "61723dde13685ea55bcef13161ddafe9509be3f535e0658729a2f8cfa99d07af",
       "suppliers": 0,
       "themes": 9
     },
@@ -42,8 +42,8 @@
       "slug": "desk",
       "label": "桌面小物",
       "file": "categories/desk.json",
-      "bytes": 4572,
-      "sha256": "49ffb5e7722bea569e452cd28cbe0ee8c2b9a018bb4428dcfc3c87f66df8ead8",
+      "bytes": 6066,
+      "sha256": "8667ed364cef203771dc14b58f966fbaf04f950c693a6238316755aea193fe21",
       "suppliers": 0,
       "themes": 8
     },
@@ -51,8 +51,8 @@
       "slug": "stationery",
       "label": "贴纸文具",
       "file": "categories/stationery.json",
-      "bytes": 4592,
-      "sha256": "651808905fb9ecb3a127774b88d3eb47279d6f1985076d653f290a87ebdbd461",
+      "bytes": 6344,
+      "sha256": "31db61dfa6bad5a51d39d8615c8c9e56abfd22f15246b70ea98201bdb69dad3f",
       "suppliers": 0,
       "themes": 8
     },
@@ -60,24 +60,24 @@
       "slug": "hair-jewelry",
       "label": "发饰饰品",
       "file": "categories/hair-jewelry.json",
-      "bytes": 4436,
-      "sha256": "983a86991f043bfa40139b59c73b0d9c6dfae38c7925eab59e73fac093c56f72",
+      "bytes": 6214,
+      "sha256": "a2e96d5446bb6c5530785cc68c47917e49f884d9418c46095282d6d9ee8ed49c",
       "suppliers": 0,
       "themes": 8
     }
   ],
   "files": {
     "purchase_gate.json": {
-      "bytes": 310663,
-      "sha256": "50b95d250a3982e2ea5bd64094f204f2ffd002bd3f43455bdba39dcd9ae0fdf5"
+      "bytes": 344404,
+      "sha256": "ab129562f526f840793129bdfce451ed0475e4b4669232fbb39be4e41e06b203"
     },
     "ip_blocklist.json": {
       "bytes": 1895,
       "sha256": "534ff1c7bec144d112f7d1531e6c01195f25d05fdb657c0fb2f701ee96f765c1"
     },
     "data.json": {
-      "bytes": 71394,
-      "sha256": "03a036e8f19e24f3216e47fa79f236a9f361282d94a509f2b1845e92ba7c6e18"
+      "bytes": 70517,
+      "sha256": "a403fc742b7a3c5790a5f793bda5040bbc09ec7e939cb4b6d454b40157f9fa60"
     }
   }
 }
